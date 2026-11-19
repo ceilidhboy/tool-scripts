@@ -27,12 +27,27 @@ CEREMONY="full"       # full | none — none skips .env / .mcp.json / .serena / 
 info()  { printf "  \e[32m✓\e[0m %s\n" "$1"; }
 warn()  { printf "  \e[33m⚠\e[0m %s\n" "$1"; }
 err()   { printf "  \e[31m✗\e[0m %s\n" "$1" >&2; }
+# summary "<message>"
+#   For a message that describes work done by several steps rather than by
+#   one run() call. Silent under --dry-run, because nothing was done.
+summary() { $DRY_RUN || info "$1"; }
+# run "<message>" <command...>
+#   Executes <command>, then reports <message> (empty message = stay silent).
+#   Under --dry-run it prints the command and nothing else: the message
+#   describes work that was done, so printing it when nothing ran would be a
+#   lie. Folding the message into the same call as the command is what keeps
+#   the two from drifting apart.
 run() {
+    local message="$1"
+    shift
+
     if $DRY_RUN; then
         printf "  [dry-run] $\e[2m %s\e[0m\n" "$*"
-    else
-        "$@"
+        return 0
     fi
+
+    "$@"
+    [ -z "$message" ] || info "$message"
 }
 
 show_help() {
@@ -186,16 +201,14 @@ elif [ -f "$BUNDLE_ROOT/.env" ] && [ ! -e "$WORKTREE_ROOT/.env" ]; then
     # counts as "doesn't exist": replace it instead of aborting.
     if [ -L "$WORKTREE_ROOT/.env" ]; then
         warn ".env is a broken symlink — replacing"
-        run rm "$WORKTREE_ROOT/.env"
+        run "" rm "$WORKTREE_ROOT/.env"
     fi
-    run ln -s "$(realpath --relative-to="$WORKTREE_ROOT" "$BUNDLE_ROOT/.env")" "$WORKTREE_ROOT/.env"
-    info "Symlinked .env"
+    run "Symlinked .env" ln -s "$(realpath --relative-to="$WORKTREE_ROOT" "$BUNDLE_ROOT/.env")" "$WORKTREE_ROOT/.env"
 
 elif [ -f "$WORKTREE_ROOT/.env" ] && [ ! -f "$BUNDLE_ROOT/.env" ]; then
     # Worktree has .env (e.g. from composer create-project), bundle doesn't — adopt it
-    run mv "$WORKTREE_ROOT/.env" "$BUNDLE_ROOT/.env"
-    run ln -s "$(realpath --relative-to="$WORKTREE_ROOT" "$BUNDLE_ROOT/.env")" "$WORKTREE_ROOT/.env"
-    info "Adopted worktree .env as shared bundle source"
+    run "" mv "$WORKTREE_ROOT/.env" "$BUNDLE_ROOT/.env"
+    run "Adopted worktree .env as shared bundle source" ln -s "$(realpath --relative-to="$WORKTREE_ROOT" "$BUNDLE_ROOT/.env")" "$WORKTREE_ROOT/.env"
 
 elif [ ! -f "$BUNDLE_ROOT/.env" ] && [ ! -f "$WORKTREE_ROOT/.env" ]; then
     # Neither has .env — try to create one from .env.example
@@ -204,13 +217,12 @@ elif [ ! -f "$BUNDLE_ROOT/.env" ] && [ ! -f "$WORKTREE_ROOT/.env" ]; then
     [ -z "$env_src" ] && [ -f "$WORKTREE_ROOT/.env.example" ] && env_src="$WORKTREE_ROOT/.env.example"
 
     if [ -n "$env_src" ]; then
-        run cp "$env_src" "$BUNDLE_ROOT/.env"
+        run "" cp "$env_src" "$BUNDLE_ROOT/.env"
         if [ -L "$WORKTREE_ROOT/.env" ]; then
             warn ".env is a broken symlink — replacing"
-            run rm "$WORKTREE_ROOT/.env"
+            run "" rm "$WORKTREE_ROOT/.env"
         fi
-        run ln -s "$(realpath --relative-to="$WORKTREE_ROOT" "$BUNDLE_ROOT/.env")" "$WORKTREE_ROOT/.env"
-        info "Created .env from $(basename "$env_src"), symlinked"
+        run "Created .env from $(basename "$env_src"), symlinked" ln -s "$(realpath --relative-to="$WORKTREE_ROOT" "$BUNDLE_ROOT/.env")" "$WORKTREE_ROOT/.env"
         echo "    Review and edit $BUNDLE_ROOT/.env with your secrets"
         echo "    Then run: php artisan key:generate"
     else
@@ -233,11 +245,9 @@ if [ "$CEREMONY" = "none" ]; then
 
 elif [ ! -e "$WORKTREE_ROOT/.mcp.json" ]; then
     if [ -f "$BUNDLE_ROOT/.mcp.json" ]; then
-        run ln -s "$(realpath --relative-to="$WORKTREE_ROOT" "$BUNDLE_ROOT/.mcp.json")" "$WORKTREE_ROOT/.mcp.json"
-        info "Symlinked .mcp.json → $BUNDLE_ROOT/.mcp.json"
+        run "Symlinked .mcp.json → $BUNDLE_ROOT/.mcp.json" ln -s "$(realpath --relative-to="$WORKTREE_ROOT" "$BUNDLE_ROOT/.mcp.json")" "$WORKTREE_ROOT/.mcp.json"
     elif [ -f "$MCP_MASTER" ]; then
-        run ln -s "$MCP_MASTER" "$WORKTREE_ROOT/.mcp.json"
-        info "Symlinked .mcp.json → $HOME/.local/bin/.mcp.json"
+        run "Symlinked .mcp.json → $HOME/.local/bin/.mcp.json" ln -s "$MCP_MASTER" "$WORKTREE_ROOT/.mcp.json"
     else
         warn "No .mcp.json found at bundle root or master copy ($MCP_MASTER)"
         warn "Create one at either location and re-run setup-worktree"
@@ -287,9 +297,8 @@ elif [ "${SERENA_SHARE:-false}" = "true" ] || [ -d "$BUNDLE_SERENA" ]; then
             info ".serena already symlinked"
         else
             warn ".serena symlink is broken — re-creating"
-            run rm "$WT_SERENA"
-            run ln -s "$(realpath --relative-to="$WORKTREE_ROOT" "$BUNDLE_SERENA")" "$WT_SERENA"
-            info "Re-symlinked .serena → $BUNDLE_SERENA"
+            run "" rm "$WT_SERENA"
+            run "Re-symlinked .serena → $BUNDLE_SERENA" ln -s "$(realpath --relative-to="$WORKTREE_ROOT" "$BUNDLE_SERENA")" "$WT_SERENA"
         fi
     elif [ -d "$WT_SERENA" ]; then
         if [ -d "$BUNDLE_SERENA" ]; then
@@ -298,21 +307,17 @@ elif [ "${SERENA_SHARE:-false}" = "true" ] || [ -d "$BUNDLE_SERENA" ]; then
             warn "  rsync -a $WT_SERENA/memories/ $BUNDLE_SERENA/memories/"
             warn "  Then remove the worktree copy and re-run setup-worktree."
         else
-            run mv "$WT_SERENA" "$BUNDLE_SERENA"
-            run ln -s "$(realpath --relative-to="$WORKTREE_ROOT" "$BUNDLE_SERENA")" "$WT_SERENA"
-            info "Adopted worktree .serena as shared bundle source"
+            run "" mv "$WT_SERENA" "$BUNDLE_SERENA"
+            run "Adopted worktree .serena as shared bundle source" ln -s "$(realpath --relative-to="$WORKTREE_ROOT" "$BUNDLE_SERENA")" "$WT_SERENA"
         fi
     else
         if [ ! -d "$BUNDLE_SERENA" ]; then
-            run mkdir -p "$BUNDLE_SERENA/memories"
-            info "Created shared .serena at bundle root"
+            run "Created shared .serena at bundle root" mkdir -p "$BUNDLE_SERENA/memories"
         fi
         if [ ! -f "$BUNDLE_SERENA/project.yml" ]; then
-            run seed_serena_project_yml "$BUNDLE_SERENA/project.yml"
-            info "Seeded project.yml (php/typescript/bash, project_name=$(basename "$BUNDLE_ROOT"))"
+            run "Seeded project.yml (php/typescript/bash, project_name=$(basename "$BUNDLE_ROOT"))" seed_serena_project_yml "$BUNDLE_SERENA/project.yml"
         fi
-        run ln -s "$(realpath --relative-to="$WORKTREE_ROOT" "$BUNDLE_SERENA")" "$WT_SERENA"
-        info "Symlinked .serena → $BUNDLE_SERENA"
+        run "Symlinked .serena → $BUNDLE_SERENA" ln -s "$(realpath --relative-to="$WORKTREE_ROOT" "$BUNDLE_SERENA")" "$WT_SERENA"
     fi
 
     # Keep .serena out of git status in symlinked worktrees (idempotent)
@@ -320,13 +325,11 @@ elif [ "${SERENA_SHARE:-false}" = "true" ] || [ -d "$BUNDLE_SERENA" ]; then
         # Remove wrong form (with trailing slash) — /.serena/ only matches real
         # directories, but in shared worktrees .serena is a symlink.
         if grep -q '^/.serena/$' "$WORKTREE_ROOT/.gitignore"; then
-            run sed -i '\|^/.serena/$|d' "$WORKTREE_ROOT/.gitignore"
-            info "Removed /.serena/ (wrong form) from .gitignore"
+            run "Removed /.serena/ (wrong form) from .gitignore" sed -i '\|^/.serena/$|d' "$WORKTREE_ROOT/.gitignore"
         fi
         # Add correct form if not already present
         if ! grep -q '^/.serena$' "$WORKTREE_ROOT/.gitignore"; then
-            run append_gitignore_serena "$WORKTREE_ROOT/.gitignore"
-            info "Added /.serena to .gitignore"
+            run "Added /.serena to .gitignore" append_gitignore_serena "$WORKTREE_ROOT/.gitignore"
         fi
     fi
 else
@@ -342,11 +345,11 @@ do_full_install() {
     # them into another worktree's vendor/node_modules
     if [ -L "$WORKTREE_ROOT/vendor" ]; then
         warn "Removing legacy vendor symlink before full install"
-        run rm "$WORKTREE_ROOT/vendor"
+        run "" rm "$WORKTREE_ROOT/vendor"
     fi
     if [ -L "$WORKTREE_ROOT/node_modules" ]; then
         warn "Removing legacy node_modules symlink before full install"
-        run rm "$WORKTREE_ROOT/node_modules"
+        run "" rm "$WORKTREE_ROOT/node_modules"
     fi
 
     # composer install
@@ -354,8 +357,7 @@ do_full_install() {
         echo ""
         command -v composer >/dev/null 2>&1 || warn "composer not on PATH — skipping composer install"
         echo "--- composer install ---"
-        run composer install
-        info "composer install completed"
+        run "composer install completed" composer install
     else
         warn "No composer.json found, skipping composer install"
     fi
@@ -371,8 +373,7 @@ do_full_install() {
 
         if [ -f "$WORKTREE_ROOT/$lockfile" ] || [ "$FRONTEND" = "$manager" ]; then
             echo "Detected $manager ($lockfile) — running $install_cmd"
-            run $install_cmd
-            info "$install_cmd completed"
+            run "$install_cmd completed" $install_cmd
             return 0
         fi
         return 1
@@ -389,12 +390,10 @@ do_full_install() {
                   warn "package.json found but no lockfile — skipping"; } || true
             ;;
         bun)
-            run bun install --frozen-lockfile
-            info "bun install --frozen-lockfile completed"
+            run "bun install --frozen-lockfile completed" bun install --frozen-lockfile
             ;;
         npm)
-            run npm ci
-            info "npm ci completed"
+            run "npm ci completed" npm ci
             ;;
         none)
             echo "Skipping frontend install (--no-frontend)"
@@ -430,18 +429,17 @@ case "$PACKAGE_MODE" in
             if [ -e "$WORKTREE_ROOT/vendor" ]; then
                 if [ -L "$WORKTREE_ROOT/vendor" ]; then
                     warn "vendor is a legacy symlink — replacing with hardlink copy"
-                    run rm "$WORKTREE_ROOT/vendor"
+                    run "" rm "$WORKTREE_ROOT/vendor"
                 else
                     warn "vendor already exists — skipping hardlink copy"
                 fi
             fi
             if [ ! -e "$WORKTREE_ROOT/vendor" ]; then
                 if [ "$(stat -c %d "$PACKAGE_SOURCE/vendor" 2>/dev/null)" = "$(stat -c %d "$WORKTREE_ROOT" 2>/dev/null)" ]; then
-                    run cp -al "$PACKAGE_SOURCE/vendor" "$WORKTREE_ROOT/vendor"
-                    info "Hardlinked vendor from $PACKAGE_SOURCE/vendor (copy-on-write)"
+                    run "Hardlinked vendor from $PACKAGE_SOURCE/vendor (copy-on-write)" cp -al "$PACKAGE_SOURCE/vendor" "$WORKTREE_ROOT/vendor"
                 else
                     warn "Package source is on a different filesystem — cannot hardlink, falling back to symlink"
-                    run ln -s "$(realpath --relative-to="$WORKTREE_ROOT" "$PACKAGE_SOURCE/vendor")" "$WORKTREE_ROOT/vendor"
+                    run "" ln -s "$(realpath --relative-to="$WORKTREE_ROOT" "$PACKAGE_SOURCE/vendor")" "$WORKTREE_ROOT/vendor"
                 fi
             fi
 
@@ -450,18 +448,17 @@ case "$PACKAGE_MODE" in
                 if [ -e "$WORKTREE_ROOT/node_modules" ]; then
                     if [ -L "$WORKTREE_ROOT/node_modules" ]; then
                         warn "node_modules is a legacy symlink — replacing with hardlink copy"
-                        run rm "$WORKTREE_ROOT/node_modules"
+                        run "" rm "$WORKTREE_ROOT/node_modules"
                     else
                         warn "node_modules already exists — skipping hardlink copy"
                     fi
                 fi
                 if [ ! -e "$WORKTREE_ROOT/node_modules" ]; then
                     if [ "$(stat -c %d "$PACKAGE_SOURCE/node_modules" 2>/dev/null)" = "$(stat -c %d "$WORKTREE_ROOT" 2>/dev/null)" ]; then
-                        run cp -al "$PACKAGE_SOURCE/node_modules" "$WORKTREE_ROOT/node_modules"
-                        info "Hardlinked node_modules from $PACKAGE_SOURCE/node_modules (copy-on-write)"
+                        run "Hardlinked node_modules from $PACKAGE_SOURCE/node_modules (copy-on-write)" cp -al "$PACKAGE_SOURCE/node_modules" "$WORKTREE_ROOT/node_modules"
                     else
                         warn "Package source is on a different filesystem — cannot hardlink, falling back to symlink"
-                        run ln -s "$(realpath --relative-to="$WORKTREE_ROOT" "$PACKAGE_SOURCE/node_modules")" "$WORKTREE_ROOT/node_modules"
+                        run "" ln -s "$(realpath --relative-to="$WORKTREE_ROOT" "$PACKAGE_SOURCE/node_modules")" "$WORKTREE_ROOT/node_modules"
                     fi
                 fi
             else
@@ -479,8 +476,8 @@ case "$PACKAGE_MODE" in
             echo "--- Isolating composer/bun data files for this worktree ---"
             unshare_data_files() {
                 while IFS= read -r -d '' f; do
-                    run cp "$f" "$f.worktree-copy"
-                    run mv "$f.worktree-copy" "$f"
+                    run "" cp "$f" "$f.worktree-copy"
+                    run "" mv "$f.worktree-copy" "$f"
                 done < <(find "$1" -type f -links +1 -print0 2>/dev/null)
             }
             unshare_data_files "$WORKTREE_ROOT/vendor/composer"
@@ -489,7 +486,7 @@ case "$PACKAGE_MODE" in
             for d in .bin .cache .vite-temp .package-lock.json .bun-tag; do
                 [ -e "$WORKTREE_ROOT/node_modules/$d" ] && unshare_data_files "$WORKTREE_ROOT/node_modules/$d"
             done
-            info "data files are now private to this worktree (package code stays shared)"
+            summary "data files are now private to this worktree (package code stays shared)"
 
             # Reconcile: regenerate this worktree's own catalogue from ITS
             # composer.json. No-op when the lock matches the source; installs
@@ -499,8 +496,7 @@ case "$PACKAGE_MODE" in
             echo "--- Reconcile packages for this worktree ---"
             if [ -f "$WORKTREE_ROOT/composer.json" ]; then
                 if command -v composer >/dev/null 2>&1; then
-                    run composer install --no-interaction
-                    info "composer catalogue reconciled for this worktree"
+                    run "composer catalogue reconciled for this worktree" composer install --no-interaction
                 else
                     warn "composer not on PATH — skipped catalogue reconcile (packages still shared)"
                 fi
@@ -512,8 +508,7 @@ case "$PACKAGE_MODE" in
                 if [ -f "$PACKAGE_SOURCE/bun.lock" ] && cmp -s "$WORKTREE_ROOT/bun.lock" "$PACKAGE_SOURCE/bun.lock"; then
                     info "bun.lock matches package source — node_modules already consistent"
                 elif [ "$FRONTEND" != "none" ]; then
-                    run bun install --frozen-lockfile
-                    info "bun install reconciled node_modules for this worktree"
+                    run "bun install reconciled node_modules for this worktree" bun install --frozen-lockfile
                 fi
             elif [ -f "$WORKTREE_ROOT/package-lock.json" ]; then
                 if [ -f "$PACKAGE_SOURCE/package-lock.json" ] && cmp -s "$WORKTREE_ROOT/package-lock.json" "$PACKAGE_SOURCE/package-lock.json"; then
@@ -522,8 +517,7 @@ case "$PACKAGE_MODE" in
                     # Incremental reconcile: npm install keeps hardlinked files
                     # for matching packages and only replaces diverged ones.
                     # npm ci would wipe node_modules and destroy the sharing.
-                    run npm install --no-save --no-audit --no-fund --no-package-lock
-                    info "npm install reconciled node_modules for this worktree"
+                    run "npm install reconciled node_modules for this worktree" npm install --no-save --no-audit --no-fund --no-package-lock
                 fi
             fi
         else
@@ -543,8 +537,7 @@ elif [ -f "$WORKTREE_ROOT/artisan" ]; then
     if [ -e "$WORKTREE_ROOT/public/storage" ]; then
         info "storage link already exists — skipping"
     else
-        run php artisan storage:link
-        info "storage:link completed"
+        run "storage:link completed" php artisan storage:link
     fi
 else
     warn "No artisan found, skipping storage:link"
@@ -563,8 +556,7 @@ elif [ "$KEY_MODE" != "skip" ] && [ -f "$WORKTREE_ROOT/artisan" ]; then
     if [ -n "$current_key" ] && [ "$current_key" != 'APP_KEY=' ]; then
         info "APP_KEY already set — skipping key generation"
     elif [ "$KEY_MODE" = "generate" ]; then
-        run php artisan key:generate
-        info "Application key generated"
+        run "Application key generated" php artisan key:generate
     elif [ "$KEY_MODE" = "prompt" ]; then
         printf "  Would you like to generate an application key? [Y/n]: "
         if ! read -r answer < /dev/tty 2>/dev/null; then
@@ -577,8 +569,7 @@ elif [ "$KEY_MODE" != "skip" ] && [ -f "$WORKTREE_ROOT/artisan" ]; then
                     warn "You can generate one later with: php artisan key:generate"
                     ;;
                 *)
-                    run php artisan key:generate
-                    info "Application key generated"
+                    run "Application key generated" php artisan key:generate
                     ;;
             esac
         fi
@@ -600,10 +591,10 @@ elif [ "$current_branch" != "master" ]; then
         echo "--- TIA skip-worktree ---"
         for f in graph.json js-module-graph.cache.json; do
             if [ -f "$tia_cache/$f" ]; then
-                git -C "$WORKTREE_ROOT" update-index --skip-worktree "$tia_cache/$f" 2>/dev/null || true
+                run "" git -C "$WORKTREE_ROOT" update-index --skip-worktree "$tia_cache/$f" 2>/dev/null || true
             fi
         done
-        info "Applied skip-worktree to TIA cache files"
+        summary "Applied skip-worktree to TIA cache files"
     fi
 fi
 
