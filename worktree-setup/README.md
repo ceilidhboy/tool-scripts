@@ -72,8 +72,13 @@ costs one `git diff` and nothing else. The hook exits silently when
 Sourced, not executed. Single source of truth for the two questions shared by
 `setup-worktree` and `post-merge-relink`:
 
-- `find_bundle_root <dir>` — walks *up* looking for `.bare/`, so worktrees
-  created outside the bundle (`gaw -b feat/x ../elsewhere`) still resolve.
+- `find_bundle_root <dir>` — asks git for the worktree's *common* git dir, which
+  in a bare-repo workspace is the `.bare/` directory itself, so its parent is
+  the bundle root. That works even for a worktree created outside the bundle
+  (`gaw -b feat/x ../elsewhere`), where walking up would find nothing. Falls
+  back to walking up for non-git directories or a plain clone inside a bundle.
+  Nothing assumes the bundle root is the project root, or that a worktree is
+  one — or any — fixed number of levels below it.
 - `find_peer_worktree <bundle>` — the worktree to hardlink packages from: the
   first of `master`, `develop` whose `vendor/` is a real directory containing
   `autoload.php`.

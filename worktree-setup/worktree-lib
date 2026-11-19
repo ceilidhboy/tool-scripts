@@ -9,24 +9,36 @@
 #   . "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/worktree-lib"
 
 # find_bundle_root <start-dir>
-#   Walks up from <start-dir> towards the filesystem root looking for the
-#   directory that contains .bare/. Prints that directory on success.
-#   Returns 1 if no ancestor has a .bare/ directory.
+#   Prints the directory that contains .bare/. Returns 1 if none is found.
 #
-#   Walking up (rather than assuming the parent) keeps worktrees created
-#   outside the bundle — gaw -b feat/x ../elsewhere — working correctly.
+#   Two sources, in order:
+#
+#   1. git itself. In a bare-repo workspace every worktree's *common* git dir
+#      is the .bare/ directory, so its parent is the bundle root — and this
+#      works even for a worktree created outside the bundle
+#      (gaw -b feat/x ../elsewhere), where walking up would find nothing.
+#   2. Walking up from <start-dir>, for when git cannot answer: not a repo
+#      (yet), no git binary, or a plain clone inside a bundle.
 find_bundle_root() {
     local dir="${1:-$PWD}"
+    local common start
 
     [ -d "$dir" ] || return 1
     dir="$(cd "$dir" && pwd -P)" || return 1
+    start="$dir"
 
-    while [ "$dir" != "/" ]; do
-        if [ -d "$dir/.bare" ]; then
-            printf '%s\n' "$dir"
+    if common="$(git -C "$dir" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"; then
+        if [ "$(basename "$common")" = ".bare" ]; then
+            start="$(dirname "$common")"
+        fi
+    fi
+
+    while [ "$start" != "/" ]; do
+        if [ -d "$start/.bare" ]; then
+            printf '%s\n' "$start"
             return 0
         fi
-        dir="$(dirname "$dir")"
+        start="$(dirname "$start")"
     done
 
     return 1
