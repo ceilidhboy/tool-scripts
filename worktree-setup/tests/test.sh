@@ -80,6 +80,55 @@ on=$( cd "$SB/feat/s" && GAW_CONFIG="$T/gaw-config" "$REPO/setup-worktree" --ser
 off=$( cd "$SB/feat/s" && GAW_CONFIG="$T/gaw-config" "$REPO/setup-worktree" --dry-run . 2>&1 | grep -c ".serena" )
 t "--serena overrides share_serena=false from config (off=$off, on=$on)" $([ "$on" -gt "$off" ] && echo 0 || echo 1)
 
+
+# ---------------------------------------------------------------- dry run
+section "dry run reports only what it would do"
+bash "$BUILD" "$T/dry" >/dev/null
+DB="$T/dry/bundle"
+git -C "$DB" worktree add -q -b feat/dry "$DB/feat/dry" master
+mkdir -p "$DB/feat/dry/tests/.pest-tia-cache"
+printf '{"g":1}\n' > "$DB/feat/dry/tests/.pest-tia-cache/graph.json"
+git -C "$DB/feat/dry" add -f tests/.pest-tia-cache/graph.json >/dev/null 2>&1
+git -C "$DB/feat/dry" -c user.name=t -c user.email=t@e commit -qm tia >/dev/null 2>&1
+
+idx_before=$(git -C "$DB/feat/dry" ls-files -v | md5sum)
+out=$( cd "$DB/feat/dry" && "$REPO/setup-worktree" --dry-run --no-key . 2>&1 )
+idx_after=$(git -C "$DB/feat/dry" ls-files -v | md5sum)
+
+# strip ANSI colour first: info() prints ESC[32m✓ESC[0m, so a pattern like
+# "✓ Created" never matches the raw bytes and the assertion would be vacuous
+plain=$(printf '%s' "$out" | sed -e 's/\x1b\[[0-9;]*m//g')
+t "dry run prints the planned commands" $(echo "$plain" | grep -q '\[dry-run\]' && echo 0 || echo 1)
+t "dry run claims no completed actions" \
+    $(echo "$plain" | grep -qE '✓ (Created|Hardlinked|Symlinked|Added|Removed|Seeded|data files|Applied)' && echo 1 || echo 0)
+t "the dry-run assertion itself can match a claim (guard against a vacuous test)" \
+    $(echo "  ✓ Created something" | grep -qE '✓ (Created|Hardlinked|Symlinked|Added|Removed|Seeded|data files|Applied)' && echo 0 || echo 1)
+t "dry run does not mutate the git index" $([ "$idx_before" = "$idx_after" ] && echo 0 || echo 1)
+t "dry run creates no .env/.serena/.mcp.json" \
+    $(ls -a "$DB/feat/dry" | grep -qE '^\.(env|serena|mcp\.json)$' && echo 1 || echo 0)
+
+# ---------------------------------------------------------------- depth
+section "bundle discovery is depth-agnostic"
+bash "$BUILD" "$T/depth" >/dev/null
+DB="$T/depth/bundle"
+git -C "$DB" worktree add -q -b chore/x "$DB/chore/x" master
+git -C "$DB" worktree add -q -b a/b/c "$DB/a/b/c" master
+
+for w in chore/x a/b/c; do
+    out=$( bash -c "source '$REPO/worktree-lib'; find_bundle_root '$DB/$w'" )
+    t "finds the bundle root from a $(echo "$w" | awk -F/ '{print NF}')-level worktree ($w)" \
+        $([ "$out" = "$DB" ] && echo 0 || echo 1)
+done
+
+mkdir -p "$DB/chore/x/src/app/deep"
+out=$( bash -c "source '$REPO/worktree-lib'; find_bundle_root '$DB/chore/x/src/app/deep'" )
+t "finds the bundle root from a non-git subdirectory" $([ "$out" = "$DB" ] && echo 0 || echo 1)
+
+# a worktree created outside the bundle: only git's common dir can answer
+git -C "$DB" worktree add -q -b feat/outside "$T/outside-wt" master
+out=$( bash -c "source '$REPO/worktree-lib'; find_bundle_root '$T/outside-wt'" )
+t "finds the bundle root for a worktree outside the bundle" $([ "$out" = "$DB" ] && echo 0 || echo 1)
+
 # ---------------------------------------------------------------- helper
 section "helper: bundle root + peer resolution"
 bash "$BUILD" "$T/with-master" >/dev/null
@@ -151,6 +200,17 @@ t "relink on an out-of-bundle path gives a clear error" \
     $(echo "$out" | grep -q "Could not find a .bare" && echo 0 || echo 1)
 t "relink on an out-of-bundle path emits no raw 'cd:' error" \
     $(echo "$out" | grep -q "cd: " && echo 1 || echo 0)
+
+# a worktree created outside the bundle resolves its bundle root via git's
+# common dir, so it can relink too
+bash "$BUILD" "$T/relink-outside" >/dev/null
+OB="$T/relink-outside/bundle"
+git -C "$OB" worktree add -q -b feat/outside "$T/outside-wt" master
+mkdir -p "$T/outside-wt/vendor"
+cp -al "$OB/master/vendor"/. "$T/outside-wt/vendor"/ 2>/dev/null || true
+: > "$STUB_LOG"
+"$T/tools/post-merge-relink" "$T/outside-wt" >/dev/null 2>&1
+t "an out-of-bundle worktree can relink" $(grep -q "STUB setup-worktree" "$STUB_LOG" && echo 0 || echo 1)
 
 # asked to relink with a vendor present: does the work (the hook decides if it is needed)
 bash "$BUILD" "$T/relink-same" >/dev/null
