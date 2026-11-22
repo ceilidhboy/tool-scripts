@@ -1,0 +1,188 @@
+#!/usr/bin/env python3
+"""board-sweep — move project cards whose PR or issue is merged/closed to the terminal column.
+
+Dry run by default. Add --apply to write.
+
+    board-sweep                          # show what would move, on the House of Smith queue
+    board-sweep --apply                  # do it
+    board-sweep --owner X --project 42   # any org project
+    board-sweep --done-option "Done"     # if the terminal option is named differently
+
+Exit codes: 0 ok (with or without moves), 1 API/auth failure.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+
+GRAPHQL = "https://api.github.com/graphql"
+
+ITEMS_QUERY = """
+query($project: ID!, $cursor: String, $field: String!) {
+  node(id: $project) {
+    ... on ProjectV2 {
+      items(first: 100, after: $cursor) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          id
+          content {
+            __typename
+            ... on Issue { number state repository { nameWithOwner } }
+            ... on PullRequest { number state repository { nameWithOwner } isDraft }
+          }
+          fieldValueByName(name: $field) {
+            ... on ProjectV2ItemFieldSingleSelectValue { name }
+          }
+        }
+      }
+    }
+  }
+}
+"""
+
+PROJECT_QUERY = """
+query($owner: String!, $number: Int!) {
+  organization(login: $owner) {
+    projectV2(number: $number) {
+      id
+      title
+      field(name: "Status") {
+        ... on ProjectV2SingleSelectField {
+          id
+          name
+          options { id name }
+        }
+      }
+      fields(first: 50) {
+        nodes {
+          ... on ProjectV2SingleSelectField { id name options { id name } }
+        }
+      }
+    }
+  }
+}
+"""
+
+SET_FIELD = """
+mutation($project: ID!, $item: ID!, $field: ID!, $option: String!) {
+  updateProjectV2ItemFieldValue(
+    input: {projectId: $project, itemId: $item, fieldId: $field, value: {singleSelectOptionId: $option}}
+  ) { projectV2Item { id } }
+}
+"""
+
+
+class Api:
+    def __init__(self, token: str) -> None:
+        self.token = token
+
+    def __call__(self, query: str, variables: dict) -> dict:
+        body = json.dumps({"query": query, "variables": variables}).encode()
+        request = urllib.request.Request(
+            GRAPHQL,
+            data=body,
+            headers={"Authorization": f"bearer {self.token}", "Content-Type": "application/json"},
+        )
+        last: Exception | None = None
+        for attempt in range(4):
+            try:
+                with urllib.request.urlopen(request, timeout=60) as response:
+                    payload = json.loads(response.read())
+                if "errors" in payload:
+                    raise RuntimeError(payload["errors"][0].get("message", "graphql error"))
+                return payload["data"]
+            except (urllib.error.URLError, TimeoutError, RuntimeError) as error:
+                last = error
+                time.sleep(2 * (attempt + 1))
+        raise SystemExit(f"GitHub API failed: {last}")
+
+
+def token_from_gh() -> str:
+    result = subprocess.run(["gh", "auth", "token"], capture_output=True, text=True)
+    if result.returncode != 0 or not result.stdout.strip():
+        raise SystemExit("gh auth token failed — run `gh auth login` and `gh auth refresh -s project`.")
+
+    return result.stdout.strip()
+
+
+def resolve(api: Api, owner: str, number: int) -> tuple[str, str, str, str, dict[str, str]]:
+    project = api(PROJECT_QUERY, {"owner": owner, "number": number})["organization"]["projectV2"]
+    if project is None:
+        raise SystemExit(f"project #{number} not found under {owner}")
+
+    for field in project["fields"]["nodes"]:
+        if field and field.get("name") == "Status":
+            options = {option["name"]: option["id"] for option in field["options"]}
+            return project["id"], project["title"], field["id"], "Status", options
+
+    raise SystemExit("this project has no single-select field called Status")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Move merged/closed cards to the terminal column.")
+    parser.add_argument("--owner", default="Socially-Free")
+    parser.add_argument("--project", type=int, default=13, help="project number (default: 13, Work review queue)")
+    parser.add_argument("--done-option", default="Merged or closed", help="name of the terminal Status option")
+    parser.add_argument("--apply", action="store_true", help="write the changes (default: dry run)")
+    args = parser.parse_args()
+
+    api = Api(token_from_gh())
+    project_id, title, field_id, field_name, options = resolve(api, args.owner, args.project)
+
+    if args.done_option not in options:
+        raise SystemExit(
+            f"no Status option called {args.done_option!r}; it has: {', '.join(sorted(options))}"
+        )
+    done_id = options[args.done_option]
+
+    stale = []
+    cursor = None
+    total = 0
+    while True:
+        data = api(ITEMS_QUERY, {"project": project_id, "cursor": cursor, "field": field_name})["node"]["items"]
+        for item in data["nodes"]:
+            content = item.get("content") or {}
+            if content.get("__typename") not in ("Issue", "PullRequest"):
+                continue
+            total += 1
+            current = (item.get("fieldValueByName") or {}).get("name")
+            state = content.get("state")
+            if state not in ("MERGED", "CLOSED") or current == args.done_option:
+                continue
+            stale.append(
+                {
+                    "item": item["id"],
+                    "ref": f"{content['repository']['nameWithOwner']}#{content['number']}",
+                    "kind": "PR" if content["__typename"] == "PullRequest" else "issue",
+                    "state": state,
+                    "from": current or "(none)",
+                }
+            )
+        if not data["pageInfo"]["hasNextPage"]:
+            break
+        cursor = data["pageInfo"]["endCursor"]
+
+    print(f"{title} — {total} cards scanned, {len(stale)} to move to '{args.done_option}'")
+    moved = 0
+    for card in stale:
+        print(f"  {card['kind']:5} {card['ref']:45} {card['state']:7} {card['from']} -> {args.done_option}")
+        if args.apply:
+            api(SET_FIELD, {"project": project_id, "item": card["item"], "field": field_id, "option": done_id})
+            moved += 1
+
+    if not args.apply and stale:
+        print("\ndry run — re-run with --apply to move them")
+    if args.apply:
+        print(f"\nmoved {moved} card(s)")
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
