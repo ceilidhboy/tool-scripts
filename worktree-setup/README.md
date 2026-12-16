@@ -125,6 +125,11 @@ stub names and never deletes what it does not know, so the link survives — and
 it sits beside them, so `lint-staged` and any repo-tracked `.husky/<hook>`
 keep firing. `core.hooksPath` is left on Husky.
 
+Package sharing hardlinks `node_modules`, so npm's `prepare` script never runs
+in a new worktree and Husky's stubs would be missing. When `.husky/` and
+`node_modules/.bin/husky` both exist, `setup-worktree` runs Husky itself before
+linking the guard, so the stubs are regenerated in the new worktree.
+
 #### Relink hooks in a Husky bundle
 
 Husky writes its own `post-merge` and `post-rewrite` stubs into `.husky/_` on

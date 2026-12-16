@@ -384,6 +384,33 @@ git -C "$H" worktree add -q -b feat/husky-new "$H/feat/husky-new" master 2>/dev/
 t "setup-worktree links the guard into a new husky worktree" $([ -L "$H/feat/husky-new/.husky/_/reference-transaction" ] && echo 0 || echo 1)
 t "setup-worktree is idempotent for the husky link" $(cd "$H/feat/husky-new" && "$REPO/setup-worktree" --no-ceremony --no-packages >/dev/null 2>&1 && [ -L "$H/feat/husky-new/.husky/_/reference-transaction" ] && echo 0 || echo 1)
 
+# Package sharing hardlinks node_modules, so npm's prepare script never runs
+# in a new worktree. setup-worktree runs husky itself to fill .husky/_.
+install_husky_stub() {
+    local wt="$1"
+    mkdir -p "$wt/.husky" "$wt/node_modules/.bin"
+    cat > "$wt/node_modules/.bin/husky" <<'STUB'
+#!/usr/bin/env sh
+mkdir -p .husky/_
+printf '#!/usr/bin/env sh\n' > .husky/_/pre-commit
+printf 'ran\n' > .husky/husky-ran
+STUB
+    chmod +x "$wt/node_modules/.bin/husky"
+}
+
+git -C "$H" worktree add -q -b feat/husky-run "$H/feat/husky-run" master 2>/dev/null \
+    || echo "  (worktree setup failed)"
+install_husky_stub "$H/feat/husky-run"
+"$REPO/setup-worktree" --no-ceremony --no-packages "$H/feat/husky-run" >/dev/null 2>&1
+t "setup-worktree runs husky in a new husky worktree" $([ -f "$H/feat/husky-run/.husky/husky-ran" ] && echo 0 || echo 1)
+t "setup-worktree links the guard after running husky" $([ -L "$H/feat/husky-run/.husky/_/reference-transaction" ] && echo 0 || echo 1)
+
+git -C "$H" worktree add -q -b feat/husky-dry "$H/feat/husky-dry" master 2>/dev/null \
+    || echo "  (worktree setup failed)"
+install_husky_stub "$H/feat/husky-dry"
+"$REPO/setup-worktree" --dry-run --no-ceremony --no-packages "$H/feat/husky-dry" >/dev/null 2>&1
+t "setup-worktree does not run husky under --dry-run" $([ ! -f "$H/feat/husky-dry/.husky/husky-ran" ] && echo 0 || echo 1)
+
 # ---------------------------------------------------------------- husky relink
 section "relink-vendor-if-lock-changed as a command (Husky bundles call it)"
 # A Husky repo cannot rely on .bare/hooks: core.hooksPath points at .husky/_,

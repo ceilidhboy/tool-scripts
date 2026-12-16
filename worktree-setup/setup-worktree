@@ -598,11 +598,29 @@ elif [ "$current_branch" != "master" ]; then
     fi
 fi
 
-# ---- 8. Branch-base guard (Husky bundles) ----
+# ---- 8. Husky hooks and branch-base guard (Husky bundles) ----
 # git looks only where core.hooksPath points, and a Husky bundle points it at
 # .husky/_ — shadowing .bare/hooks/ — while the husky dir is per worktree.
-# A new worktree therefore needs its own link to the guard.
+# A new worktree therefore needs its own .husky/_ contents and its own link to
+# the guard.
 if is_husky_bundle "$WORKTREE_ROOT"; then
+    echo ""
+    echo "--- Husky hooks ---"
+
+    # Package sharing hardlinks node_modules, so npm's prepare script never
+    # runs in a new worktree and Husky never writes its stubs into .husky/_.
+    # Run it here so lint-staged and the repo's tracked .husky/<hook> wrappers
+    # exist beside the guard link installed below.
+    if [ -d "$WORKTREE_ROOT/.husky" ] && [ -x "$WORKTREE_ROOT/node_modules/.bin/husky" ]; then
+        if $DRY_RUN; then
+            printf "  [dry-run] $\e[2m ./node_modules/.bin/husky\e[0m\n"
+        else
+            ( cd "$WORKTREE_ROOT" && ./node_modules/.bin/husky ) \
+                && info "Husky hooks installed" \
+                || warn "Husky failed to install hooks"
+        fi
+    fi
+
     echo ""
     echo "--- Branch-base guard (Husky) ---"
 
