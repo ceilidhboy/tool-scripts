@@ -82,7 +82,7 @@ which commit the new branch points at, not which ref was named, so the rule is
 stated over commits:
 
 > a new branch is refused when its commits come from `develop` or `staging`
-> and from no other branch
+> and it is not reachable from `master`, `main` or a `saga/*` branch
 
 That refuses `git checkout -b feat/x develop`, `git branch feat/x develop`,
 `git worktree add -b feat/x path develop` and `gaw -b feat/x path develop`
@@ -90,6 +90,11 @@ That refuses `git checkout -b feat/x develop`, `git branch feat/x develop`,
 `master`, a `saga/*` branch or a stacked ticket branch passes. `develop` and
 `master` pointing at the same commit passes too — there is nothing
 `develop`-only to carry.
+
+Only `master`, `main` and the `saga/*` branches count as an allowed base — not
+any other branch. A branch made from `develop` contains `develop`'s commit, so
+accepting any branch would let one old `develop`-based branch exempt every
+later cut from `develop`.
 
 Only branch creation is checked, so commits, merges, fetches and pulls cost
 nothing. Escape hatch: `ALLOW_BRANCH_BASE=1 git checkout -b x develop`.

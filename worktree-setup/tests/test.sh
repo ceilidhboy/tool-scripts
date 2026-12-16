@@ -341,6 +341,9 @@ git checkout -q -- .env.example
 
 t "allows checkout -b from master" $(allowed git checkout -b feat/from-master master)
 t "allows ALLOW_BRANCH_BASE=1 override" $(allowed env ALLOW_BRANCH_BASE=1 git checkout -b feat/override develop)
+# feat/override was cut from develop, so its tip is develop's commit. A branch
+# that contains develop's commit must not exempt a further cut from develop.
+t "a develop-derived branch does not exempt develop" $(refused git checkout -b feat/after-override develop)
 t "a commit on an existing branch still works" $(allowed git commit --allow-empty -m still-fine)
 
 # ---------------------------------------------------------------- husky

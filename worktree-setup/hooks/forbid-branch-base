@@ -19,12 +19,17 @@
 # commit the new branch points at, never which ref the user named:
 #
 #   a new branch refused  ⇔  its commits come from develop or staging
-#                             and from no other branch
+#                             and it is not reachable from master or a saga branch
 #
 # So a branch cut from develop's tip (develop's commits, and only develop's)
-# is refused, while the same cut from master, a saga/* branch, or a branch
-# stacked on another ticket branch passes. develop and master pointing at the
-# same commit passes too: there is nothing develop-only to carry.
+# is refused, while the same cut from master or from a saga/* branch passes.
+# develop and master pointing at the same commit passes too: there is nothing
+# develop-only to carry.
+#
+# Only master and the saga branches count as an allowed base. Another branch
+# does not: a branch made from develop contains develop's commit, so accepting
+# any branch would let one old develop-based branch exempt every later cut
+# from develop.
 #
 # Escape hatch: put ALLOW_BRANCH_BASE=1 in the environment for the command.
 
@@ -61,6 +66,20 @@ forbidden=$(git for-each-ref --format='%(objectname) %(refname)' \
 
 [ -n "$forbidden" ] || exit 0
 
+# The bases a branch may be cut from. Reachable from one of these and the new
+# branch is an ordinary cut from an allowed base, not from a preview base.
+allowed=$(git for-each-ref --format='%(objectname)' \
+    refs/heads/master refs/remotes/origin/master \
+    refs/heads/main refs/remotes/origin/main \
+    'refs/heads/saga/*' 'refs/remotes/origin/saga/*' 2>/dev/null)
+
+reachable_from_allowed_base() {
+    for base_tip in $allowed; do
+        git merge-base --is-ancestor "$1" "$base_tip" 2>/dev/null && return 0
+    done
+    return 1
+}
+
 block() {
     # `git checkout -b x develop` moves the index and working tree to develop
     # before it creates the ref, so aborting the ref leaves the switch half
@@ -95,13 +114,9 @@ EOF
 
     [ -n "$matched" ] || continue
 
-    # Reachable from another branch — master, a saga branch, a stacked ticket
-    # branch — and this is an ordinary cut from that branch instead.
-    others=$(git for-each-ref --contains "$new" --format='%(refname)' \
-        refs/heads refs/remotes 2>/dev/null \
-        | grep -Ev '^refs/(heads|remotes/[^/]+)/(develop|staging)$' | head -1)
-
-    [ -n "$others" ] && continue
+    # Reachable from master or a saga branch — an ordinary cut from an allowed
+    # base, or develop and master at the same commit.
+    reachable_from_allowed_base "$new" && continue
 
     block "$name" "$matched" "$new"
 done <<EOF
