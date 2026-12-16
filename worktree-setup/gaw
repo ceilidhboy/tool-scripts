@@ -78,25 +78,53 @@ do_init() {
     fi
 
     # ---- 4. Git hooks ----
-    # post-merge / post-rewrite re-link hardlinked vendor/ when a merge, pull
-    # or rebase brings in a new composer.lock. Worktrees share the bare repo's
-    # hooks directory, so one install covers every worktree in the bundle.
-    HOOK_SRC="$SCRIPT_DIR/hooks/relink-vendor-if-lock-changed"
-    if [ -f "$HOOK_SRC" ]; then
-        mkdir -p .bare/hooks
-        for hook in post-merge post-rewrite; do
-            hook_target=".bare/hooks/$hook"
-            if [ -L "$hook_target" ] && [ "$(readlink "$hook_target")" = "$HOOK_SRC" ]; then
-                echo "  ✓ $hook hook already installed"
-            elif [ -e "$hook_target" ] && [ ! -L "$hook_target" ]; then
-                warn "$hook_target exists as a real file — skipping (delete it first)"
-            else
-                ln -sf "$HOOK_SRC" "$hook_target"
-                echo "  ✓ Installed $hook hook (relinks vendor when composer.lock changes)"
-            fi
-        done
-    else
-        warn "hooks/relink-vendor-if-lock-changed not found — skipping hook install"
+    # Worktrees share the bare repo's hooks directory, so one install covers
+    # every worktree in the bundle — and every tool that runs git, whatever
+    # agent is driving it.
+    #
+    #   post-merge / post-rewrite  re-link hardlinked vendor/ when a merge,
+    #                              pull or rebase brings in a new composer.lock
+    #   reference-transaction      refuse to create a branch from develop or
+    #                              staging, which are never a branch's base
+    mkdir -p .bare/hooks
+
+    install_hook() {  # install_hook <source in hooks/> <installed name> <what it does>
+        local src="$SCRIPT_DIR/hooks/$1" target=".bare/hooks/$2"
+
+        if [ ! -f "$src" ]; then
+            warn "hooks/$1 not found — skipping the $2 hook"
+            return
+        fi
+
+        if [ -L "$target" ] && [ "$(readlink "$target")" = "$src" ]; then
+            echo "  ✓ $2 hook already installed"
+        elif [ -e "$target" ] && [ ! -L "$target" ]; then
+            warn "$target exists as a real file — skipping (delete it first)"
+        else
+            ln -sf "$src" "$target"
+            echo "  ✓ Installed $2 hook ($3)"
+        fi
+    }
+
+    install_hook relink-vendor-if-lock-changed post-merge "relinks vendor when composer.lock changes"
+    install_hook relink-vendor-if-lock-changed post-rewrite "relinks vendor when composer.lock changes"
+    install_hook forbid-branch-base reference-transaction "refuses a branch cut from develop or staging"
+
+    # A Husky bundle points core.hooksPath at .husky/_, and git then looks
+    # nowhere else: every hook above is shadowed. Husky generates its stubs
+    # per worktree, so the guard is linked into each worktree's husky dir.
+    if is_husky_bundle .; then
+        while IFS= read -r worktree; do
+            [ -n "$worktree" ] || continue
+            result="$(install_husky_guard "$worktree" "$SCRIPT_DIR/hooks/forbid-branch-base" || true)"
+            case "$result" in
+                installed*) echo "  ✓ Installed Husky guard → ${result#installed }" ;;
+                present*)   echo "  ✓ Husky guard already installed → ${result#present }" ;;
+                blocked*)   warn "${result#blocked } exists as a real file — skipping (delete it first)" ;;
+            esac
+        done <<EOF
+$(bundle_worktrees .)
+EOF
     fi
 
     echo ""

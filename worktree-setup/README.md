@@ -50,14 +50,17 @@ the hook's `git diff` check is the gate.
 
 ### Automatic relinking (git hooks)
 
-`gaw --init` installs two hooks into `.bare/hooks/`:
+`gaw --init` installs three hooks into `.bare/hooks/`:
 
 - `post-merge` — after `git merge` / `git pull`
 - `post-rewrite` — after `git rebase` / commit rewrites
+- `reference-transaction` — refuses to create a branch from `develop` or `staging`
 
 Worktrees share the bare repo's hooks directory, so one install covers every
-worktree in the bundle. Both run the same body
-(`hooks/relink-vendor-if-lock-changed`), which gates on one cheap check:
+worktree in the bundle, and every tool that runs git — Claude Code, another
+agent, a person's shell — whatever drove the command. Both of the first two run
+the same body (`hooks/relink-vendor-if-lock-changed`), which gates on one
+cheap check:
 
 ```
 git diff --name-only HEAD@{1} HEAD | grep -qx composer.lock
@@ -66,6 +69,64 @@ git diff --name-only HEAD@{1} HEAD | grep -qx composer.lock
 Only a changed `composer.lock` can invalidate `vendor/`, so any other merge
 costs one `git diff` and nothing else. The hook exits silently when
 `post-merge-relink` is not on `PATH` (a fresh clone on another machine).
+
+### Never a branch from develop or staging (git hook)
+
+`reference-transaction` runs `hooks/forbid-branch-base`. It aborts the ref
+update that would create the branch, so the branch never exists — the only
+hook git offers that can refuse a branch rather than report one after the fact.
+
+`develop` is a collection branch, never a base: a ticket branch is cut from
+`master`, a `saga/*` branch, or a branch stacked on one. Git tells the hook
+which commit the new branch points at, not which ref was named, so the rule is
+stated over commits:
+
+> a new branch is refused when its commits come from `develop` or `staging`
+> and from no other branch
+
+That refuses `git checkout -b feat/x develop`, `git branch feat/x develop`,
+`git worktree add -b feat/x path develop` and `gaw -b feat/x path develop`
+(also via `origin/develop`, and while standing on `develop`), while a cut from
+`master`, a `saga/*` branch or a stacked ticket branch passes. `develop` and
+`master` pointing at the same commit passes too — there is nothing
+`develop`-only to carry.
+
+Only branch creation is checked, so commits, merges, fetches and pulls cost
+nothing. Escape hatch: `ALLOW_BRANCH_BASE=1 git checkout -b x develop`.
+
+A refused `git checkout -b` / `git switch -c` puts the working tree back too:
+git moves the index and files to the new base *before* it creates the ref, so
+aborting the ref would otherwise leave HEAD on the old branch with develop's
+files staged. The hook undoes that switch (`git reset --merge HEAD`) whenever
+the index is exactly the commit it refused — unstaged local edits survive.
+`git branch` and `git worktree add -b` need no repair: they change nothing
+before the ref is written.
+
+#### Husky bundles
+
+When the bundle is on Husky, `.bare/hooks/` is not where git looks: Husky's
+`npm install` sets `core.hooksPath` in the bare repo's config to `.husky/_`,
+and git then looks nowhere else. That setting is rewritten on every install,
+so the fix is not to fight it. Instead the guard is linked into **each
+worktree's** `.husky/_/reference-transaction` (Husky's hooks dir is per
+worktree, because the path is relative):
+
+- `gaw --init` links it into every worktree in the bundle;
+- `setup-worktree` links it into a new worktree, so `gaw <path>` leaves the
+guard in place from day one.
+
+Husky regenerates `.husky/_` on every install but writes only its own fourteen
+stub names and never deletes what it does not know, so the link survives — and
+it sits beside them, so `lint-staged` and any repo-tracked `.husky/<hook>`
+keep firing. `core.hooksPath` is left on Husky.
+
+#### Relink hooks in a Husky bundle
+
+Husky writes its own `post-merge` and `post-rewrite` stubs into `.husky/_` on
+every install, so a link there would be replaced. A Husky repo therefore
+carries tracked `.husky/post-merge` and `.husky/post-rewrite` files that call
+`relink-vendor-if-lock-changed` — `install.sh` links that command into
+`~/.local/bin`, and the Husky stub runs `.husky/<hook>` when the file exists.
 
 ### `worktree-lib`
 

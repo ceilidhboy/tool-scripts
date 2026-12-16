@@ -69,6 +69,69 @@ find_peer_worktree() {
     return 1
 }
 
+# is_husky_bundle <dir>
+#   True (0) when the bundle's shared config points core.hooksPath at Husky's
+#   hooks directory. Husky's npm install sets it in the bare repo's config, so
+#   it covers every worktree in the bundle — and git then looks nowhere else,
+#   which shadows the hooks in .bare/hooks/ entirely.
+is_husky_bundle() {
+    local hooks_path
+
+    hooks_path="$(git -C "${1:-$PWD}" config --get core.hooksPath 2>/dev/null || true)"
+
+    case "$hooks_path" in
+        .husky/_|*/.husky/_) return 0 ;;
+    esac
+
+    return 1
+}
+
+# bundle_worktrees <dir>
+#   Prints the path of every non-bare worktree in <dir>'s bundle, one per line.
+bundle_worktrees() {
+    git -C "${1:-$PWD}" worktree list --porcelain 2>/dev/null | awk '
+        /^worktree / { path = substr($0, 10); next }
+        /^bare$/     { path = ""; next }
+        /^$/         { if (path != "") print path; path = ""; next }
+        END          { if (path != "") print path }
+    '
+}
+
+# install_husky_guard <worktree> <guard-source>
+#   Links the branch-base guard into <worktree>/.husky/_/reference-transaction,
+#   where git looks in a Husky bundle.
+#
+#   Husky regenerates .husky/_ on every npm install but writes only its own 14
+#   stub names and never deletes what it does not know, so a link beside them
+#   survives. Making .bare/hooks/ the place instead would not: Husky resets
+#   core.hooksPath to .husky/_ on the next install.
+#
+#   Prints "<installed|present|blocked> <hook-path>", and nothing at all when
+#   the bundle is not on Husky. Returns 1 when a real file is in the way.
+install_husky_guard() {
+    local worktree="${1:-}" source="${2:-}" target
+
+    [ -n "$worktree" ] && [ -d "$worktree" ] && [ -f "$source" ] || return 1
+    is_husky_bundle "$worktree" || return 0
+
+    target="$worktree/.husky/_/reference-transaction"
+    mkdir -p "$worktree/.husky/_"
+
+    # husky writes this ignore file; a worktree that has never run npm install
+    # has not, and the link below would then show up as untracked.
+    [ -e "$worktree/.husky/_/.gitignore" ] || printf '*\n' > "$worktree/.husky/_/.gitignore"
+
+    if [ -L "$target" ] && [ "$(readlink "$target")" = "$source" ]; then
+        printf 'present %s\n' "$target"
+    elif [ -e "$target" ] && [ ! -L "$target" ]; then
+        printf 'blocked %s\n' "$target"
+        return 1
+    else
+        ln -sf "$source" "$target"
+        printf 'installed %s\n' "$target"
+    fi
+}
+
 # ---- The setup flag list ----
 # Flags that belong to setup-worktree. gaw must route these to setup-worktree
 # rather than passing them to `git worktree add`, which rejects everything it

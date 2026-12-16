@@ -284,7 +284,137 @@ bash "$BUILD" "$T/init" >/dev/null
 "$REPO/gaw" --init "$T/init/bundle" >/dev/null 2>&1
 t "gaw --init creates .bare/hooks/post-merge" $([ -x "$T/init/bundle/.bare/hooks/post-merge" ] && echo 0 || echo 1)
 t "gaw --init creates .bare/hooks/post-rewrite" $([ -x "$T/init/bundle/.bare/hooks/post-rewrite" ] && echo 0 || echo 1)
+t "gaw --init creates .bare/hooks/reference-transaction" $([ -x "$T/init/bundle/.bare/hooks/reference-transaction" ] && echo 0 || echo 1)
 t "gaw --init is idempotent" $("$REPO/gaw" --init "$T/init/bundle" >/dev/null 2>&1 && echo 0 || echo 1)
+
+# ---------------------------------------------------------------- branch base
+section "reference-transaction hook: no branch cut from develop or staging"
+bash "$BUILD" "$T/base" >/dev/null
+BASE="$T/base/bundle"
+mkdir -p "$BASE/.bare/hooks"
+cp "$REPO/hooks/forbid-branch-base" "$BASE/.bare/hooks/reference-transaction"
+chmod +x "$BASE/.bare/hooks/reference-transaction"
+
+export GIT_AUTHOR_NAME=T GIT_AUTHOR_EMAIL=t@e GIT_COMMITTER_NAME=T GIT_COMMITTER_EMAIL=t@e
+
+# develop carries work master does not, as it does in a real repo — with the
+# two level, a branch from develop is indistinguishable from one from master.
+cd "$BASE/develop" || exit 1
+printf 'develop only\n' > develop-only.txt
+git add -A
+git commit -qm "develop only work"
+
+# staging is cut from develop, as in the real repos
+git -C "$BASE/master" branch staging develop
+cd "$BASE/master" || exit 1
+
+# a gate: 0 when the command was refused
+refused() {
+    if "$@" >/dev/null 2>"$T/base/err"; then echo 1; else echo 0; fi
+}
+# and its mirror: 0 when the command was allowed
+allowed() {
+    if "$@" >/dev/null 2>"$T/base/err"; then echo 0; else echo 1; fi
+}
+
+t "refuses checkout -b from develop" $(refused git checkout -b feat/from-develop develop)
+t "the refused branch does not exist" $(git -C "$BASE/master" rev-parse --verify --quiet feat/from-develop >/dev/null && echo 1 || echo 0)
+t "refuses checkout -b from staging" $(refused git checkout -b feat/from-staging staging)
+t "refuses branch from develop" $(refused git branch feat/branch-develop develop)
+t "refuses worktree add -b from develop" $(refused git worktree add -b feat/wt "$BASE/feat/wt" develop)
+t "blocked message names the base and the override" $(grep -q 'ALLOW_BRANCH_BASE=1' "$T/base/err" && grep -q 'develop' "$T/base/err" && echo 0 || echo 1)
+
+cd "$BASE/develop" || exit 1
+t "refuses checkout -b while standing on develop" $(refused git checkout -b feat/head)
+cd "$BASE/master" || exit 1
+
+# git moves the index and working tree to develop before it creates the ref,
+# so refusing the ref has to put the switch back as well.
+printf 'local edit\n' >> .env.example
+local_before="$(git status --short)"
+refused git checkout -b feat/tree-check develop >/dev/null
+local_after="$(git status --short)"
+t "a refused checkout leaves the worktree as it was" $([ "$local_before" = "$local_after" ] && echo 0 || echo 1)
+t "a refused checkout keeps a local edit" $(grep -q 'local edit' .env.example && echo 0 || echo 1)
+t "a refused checkout leaves no staged switch" $(git diff --cached --quiet && echo 0 || echo 1)
+git checkout -q -- .env.example
+
+t "allows checkout -b from master" $(allowed git checkout -b feat/from-master master)
+t "allows ALLOW_BRANCH_BASE=1 override" $(allowed env ALLOW_BRANCH_BASE=1 git checkout -b feat/override develop)
+t "a commit on an existing branch still works" $(allowed git commit --allow-empty -m still-fine)
+
+# ---------------------------------------------------------------- husky
+section "Husky bundles: the guard lives in each worktree's .husky/_"
+bash "$BUILD" "$T/husky" >/dev/null
+H="$T/husky/bundle"
+git --git-dir="$H/.bare" config core.hooksPath .husky/_
+
+# what husky's npm install leaves in each worktree
+for wt in "$H/master" "$H/develop"; do
+    mkdir -p "$wt/.husky/_"
+    printf '#!/usr/bin/env sh\nexit 0\n' > "$wt/.husky/_/h"
+    printf '*\n' > "$wt/.husky/_/.gitignore"
+    printf '#!/usr/bin/env sh\n. "$(dirname "$0")/h"\n' > "$wt/.husky/_/pre-commit"
+    chmod +x "$wt/.husky/_/h" "$wt/.husky/_/pre-commit"
+done
+
+"$REPO/gaw" --init "$H" >/dev/null 2>&1
+
+t "gaw --init links the guard into master's .husky/_" $([ -L "$H/master/.husky/_/reference-transaction" ] && echo 0 || echo 1)
+t "gaw --init links the guard into develop's .husky/_" $([ -L "$H/develop/.husky/_/reference-transaction" ] && echo 0 || echo 1)
+t "gaw --init leaves core.hooksPath on husky" $([ "$(git --git-dir="$H/.bare" config --get core.hooksPath)" = ".husky/_" ] && echo 0 || echo 1)
+t "gaw --init keeps husky's own stubs" $([ -x "$H/master/.husky/_/pre-commit" ] && echo 0 || echo 1)
+
+# develop ahead of master, so a cut from develop is refusable
+cd "$H/develop" || exit 1
+git commit -q --allow-empty -m "develop only work"
+git -C "$H/master" branch staging develop
+cd "$H/master" || exit 1
+
+t "a husky worktree refuses a branch from develop" $(refused git checkout -b feat/husky develop)
+t "a husky worktree still allows a branch from master" $(allowed git checkout -b feat/husky-ok master)
+
+# a new worktree gets its own link, since .husky/_ is per worktree
+git -C "$H" worktree add -q -b feat/husky-new "$H/feat/husky-new" master 2>/dev/null \
+    || echo "  (worktree setup failed)"
+"$REPO/setup-worktree" --no-ceremony --no-packages "$H/feat/husky-new" >/dev/null 2>&1
+t "setup-worktree links the guard into a new husky worktree" $([ -L "$H/feat/husky-new/.husky/_/reference-transaction" ] && echo 0 || echo 1)
+t "setup-worktree is idempotent for the husky link" $(cd "$H/feat/husky-new" && "$REPO/setup-worktree" --no-ceremony --no-packages >/dev/null 2>&1 && [ -L "$H/feat/husky-new/.husky/_/reference-transaction" ] && echo 0 || echo 1)
+
+# ---------------------------------------------------------------- husky relink
+section "relink-vendor-if-lock-changed as a command (Husky bundles call it)"
+# A Husky repo cannot rely on .bare/hooks: core.hooksPath points at .husky/_,
+# which Husky rewrites on every install. Its tracked .husky/post-merge calls
+# this command instead (install.sh links it into ~/.local/bin).
+cp "$REPO/hooks/relink-vendor-if-lock-changed" "$T/tools/relink-vendor-if-lock-changed"
+chmod +x "$T/tools/relink-vendor-if-lock-changed"
+
+bash "$BUILD" "$T/hrelink" >/dev/null
+HR="$T/hrelink/bundle"
+git -C "$HR" worktree add -q -b feat/r "$HR/feat/r" master
+cp -al "$HR/master/vendor"/. "$HR/feat/r/vendor"/ 2>/dev/null || true
+
+# a merge that does not touch composer.lock: the command does nothing
+cd "$HR/master" || exit 1
+printf 'x\n' > src2.php
+git add -A
+git commit -qm "no lock change"
+cd "$HR/feat/r" || exit 1
+: > "$STUB_LOG"
+git merge -q master --no-edit >/dev/null 2>&1
+relink-vendor-if-lock-changed
+t "the husky relink command no-ops when composer.lock is unchanged" $([ ! -s "$STUB_LOG" ] && echo 0 || echo 1)
+
+# a merge that does touch composer.lock: the command relinks
+cd "$HR/master" || exit 1
+printf '{"packages":[],"version":11}\n' > composer.lock
+git add -A
+git commit -qm "lock change"
+cd "$HR/feat/r" || exit 1
+: > "$STUB_LOG"
+git merge -q master --no-edit >/dev/null 2>&1
+relink-vendor-if-lock-changed
+t "the husky relink command relinks when composer.lock changed" $(grep -q "STUB setup-worktree" "$STUB_LOG" && echo 0 || echo 1)
 
 # ---------------------------------------------------------------- summary
 printf '\n=== %d passed, %d failed ===\n' "$PASS" "$FAIL"

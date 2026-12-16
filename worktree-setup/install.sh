@@ -12,7 +12,10 @@ BIN_DIR="$HOME/.local/bin"
 
 mkdir -p "$BIN_DIR"
 
-for script in "$TOOLSET_DIR"/gaw "$TOOLSET_DIR"/setup-worktree "$TOOLSET_DIR"/update-tia-baseline "$TOOLSET_DIR"/post-merge-relink; do
+# hooks/relink-vendor-if-lock-changed is linked as a command, not as a hook:
+# a Husky repo cannot use .bare/hooks/ (core.hooksPath points at .husky/_),
+# so its tracked .husky/post-merge and .husky/post-rewrite call this command.
+for script in "$TOOLSET_DIR"/gaw "$TOOLSET_DIR"/setup-worktree "$TOOLSET_DIR"/update-tia-baseline "$TOOLSET_DIR"/post-merge-relink "$TOOLSET_DIR"/hooks/relink-vendor-if-lock-changed; do
     name="$(basename "$script")"
     target="$BIN_DIR/$name"
 

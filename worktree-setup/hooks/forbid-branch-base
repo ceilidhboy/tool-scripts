@@ -1,0 +1,111 @@
+#!/bin/sh
+# forbid-branch-base — never cut a branch from develop or staging.
+#
+# Installed as .bare/hooks/reference-transaction by `gaw --init`. Worktrees
+# share the bare repo's hooks directory, so one install covers every worktree
+# in the bundle, and every tool that runs git — Claude Code, another agent, a
+# person's shell — whatever drove the command.
+#
+# Git runs this hook for every ref update, handing it one line per ref on
+# stdin: "<old-oid> <new-oid> <ref-name>", with the state as $1. In the
+# "prepared" state a non-zero exit aborts the whole update, so the branch is
+# never created.
+#
+# Only the creation of a branch is refused — a new ref in refs/heads — so
+# commits, fetches, merges, pulls and checkouts of existing branches pass
+# straight through without running git at all.
+#
+# The rule is about commits, not names, because git's hook is only told the
+# commit the new branch points at, never which ref the user named:
+#
+#   a new branch refused  ⇔  its commits come from develop or staging
+#                             and from no other branch
+#
+# So a branch cut from develop's tip (develop's commits, and only develop's)
+# is refused, while the same cut from master, a saga/* branch, or a branch
+# stacked on another ticket branch passes. develop and master pointing at the
+# same commit passes too: there is nothing develop-only to carry.
+#
+# Escape hatch: put ALLOW_BRANCH_BASE=1 in the environment for the command.
+
+state="$1"
+[ "$state" = "prepared" ] || exit 0
+[ -n "${ALLOW_BRANCH_BASE:-}" ] && exit 0
+
+new_branches=""
+while read -r old new ref; do
+    case "$old" in
+        *[!0]*) continue ;;          # an existing ref being moved: not a creation
+    esac
+    case "$ref" in
+        refs/heads/*) ;;             # branches only
+        *) continue ;;
+    esac
+
+    name="${ref#refs/heads/}"
+    # Themselves, and the saga branches, are allowed to be created.
+    case "$name" in
+        develop|master|staging|saga/*) continue ;;
+    esac
+
+    new_branches="$new_branches$name $new
+"
+done
+
+[ -n "$new_branches" ] || exit 0
+
+# The preview bases. Neither is ever a base for a branch.
+forbidden=$(git for-each-ref --format='%(objectname) %(refname)' \
+    refs/heads/develop refs/remotes/origin/develop \
+    refs/heads/staging refs/remotes/origin/staging 2>/dev/null)
+
+[ -n "$forbidden" ] || exit 0
+
+block() {
+    # `git checkout -b x develop` moves the index and working tree to develop
+    # before it creates the ref, so aborting the ref leaves the switch half
+    # done: HEAD on the old branch, its files replaced by develop's. When the
+    # index is exactly the commit we refused, put it back the way a checkout
+    # would have left it undone — `--merge` keeps unstaged local edits.
+    if git diff --cached --quiet "$3" 2>/dev/null; then
+        git reset --quiet --merge HEAD >/dev/null 2>&1 || true
+    fi
+
+    echo "Blocked: branch '$1' would be cut from $2." >&2
+    echo "develop and staging are never a base — cut from master, a saga/* branch," >&2
+    echo "or a branch stacked on one. See .ai/guidelines/branch-merges.md." >&2
+    echo "Set ALLOW_BRANCH_BASE=1 to override." >&2
+    exit 1
+}
+
+while IFS=' ' read -r name new; do
+    [ -n "$name" ] || continue
+
+    # Does the new branch carry a preview base's commit?
+    matched=""
+    while read -r tip ref; do
+        [ -n "$ref" ] || continue
+        if git merge-base --is-ancestor "$tip" "$new" 2>/dev/null; then
+            matched="$ref"
+            break
+        fi
+    done <<EOF
+$forbidden
+EOF
+
+    [ -n "$matched" ] || continue
+
+    # Reachable from another branch — master, a saga branch, a stacked ticket
+    # branch — and this is an ordinary cut from that branch instead.
+    others=$(git for-each-ref --contains "$new" --format='%(refname)' \
+        refs/heads refs/remotes 2>/dev/null \
+        | grep -Ev '^refs/(heads|remotes/[^/]+)/(develop|staging)$' | head -1)
+
+    [ -n "$others" ] && continue
+
+    block "$name" "$matched" "$new"
+done <<EOF
+$new_branches
+EOF
+
+exit 0
