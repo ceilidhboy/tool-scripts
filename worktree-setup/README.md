@@ -109,6 +109,10 @@ before the ref is written.
 
 #### Husky bundles
 
+See [docs/husky-and-the-branch-guard.md](docs/husky-and-the-branch-guard.md)
+for the full picture: how `install.sh`, `npm install` and `gaw --init` differ,
+the `init.sh` per-hook rule, and the plain-clone case.
+
 When the bundle is on Husky, `.bare/hooks/` is not where git looks: Husky's
 `npm install` sets `core.hooksPath` in the bare repo's config to `.husky/_`,
 and git then looks nowhere else. That setting is rewritten on every install,
