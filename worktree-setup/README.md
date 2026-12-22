@@ -60,15 +60,20 @@ Worktrees share the bare repo's hooks directory, so one install covers every
 worktree in the bundle, and every tool that runs git — Claude Code, another
 agent, a person's shell — whatever drove the command. Both of the first two run
 the same body (`hooks/relink-vendor-if-lock-changed`), which gates on one
-cheap check:
+cheap check. For `post-merge` it compares the merge result with the pre-merge
+tip:
 
 ```
 git diff --name-only HEAD@{1} HEAD | grep -qx composer.lock
 ```
 
-Only a changed `composer.lock` can invalidate `vendor/`, so any other merge
-costs one `git diff` and nothing else. The hook exits silently when
-`post-merge-relink` is not on `PATH` (a fresh clone on another machine).
+For `post-rewrite` (`amend` or `rebase`) it uses the last old/new commit pair
+git supplies on stdin instead, because a rebase's finish reflog entry points
+at HEAD itself and `HEAD@{1}` equals `HEAD`. It relinks when `composer.lock`
+differs between that old tip and HEAD, or when any rewritten commit touched
+`composer.lock`. Only a changed `composer.lock` can invalidate `vendor/`, so any other merge costs one `git diff` and nothing
+else. The hook exits silently when `post-merge-relink` is not on `PATH`
+(a fresh clone on another machine).
 
 ### Never a branch from develop or staging (git hook)
 

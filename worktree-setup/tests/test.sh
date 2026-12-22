@@ -446,6 +446,104 @@ git merge -q master --no-edit >/dev/null 2>&1
 relink-vendor-if-lock-changed
 t "the husky relink command relinks when composer.lock changed" $(grep -q "STUB setup-worktree" "$STUB_LOG" && echo 0 || echo 1)
 
+# ---------------------------------------------------------------- post-rewrite
+section "relink-vendor-if-lock-changed as a post-rewrite gate"
+# git runs post-rewrite with $1 = amend|rebase and the old/new commit pairs
+# on stdin. A rebase's finish reflog entry points at HEAD itself, so HEAD@{1}
+# cannot see what changed; the gate must use the pairs from stdin.
+install_post_rewrite_gate() {
+    mkdir -p "$1/.bare/hooks"
+    cp "$REPO/hooks/relink-vendor-if-lock-changed" "$1/.bare/hooks/post-rewrite"
+    chmod +x "$1/.bare/hooks/post-rewrite"
+}
+
+bash "$BUILD" "$T/rewrite" >/dev/null
+RW="$T/rewrite/bundle"
+install_post_rewrite_gate "$RW"
+
+# single-commit rebase: a branch commit changes composer.lock, then master moves on
+return_to_master() {
+    cd "$RW/master" || exit 1
+    printf '%s\n' "$1" > "$2"
+    git add -A
+    git commit -qm "$1"
+}
+
+git -C "$RW" worktree add -q -b feat/single "$RW/feat/single" master
+mkdir -p "$RW/feat/single/vendor"
+cp -al "$RW/master/vendor"/. "$RW/feat/single/vendor"/ 2>/dev/null || true
+cd "$RW/feat/single" || exit 1
+printf '{"packages":[],"version":21}\n' > composer.lock
+git add -A
+git commit -qm "single commit changes lock"
+return_to_master "master moves on" master1.txt
+cd "$RW/feat/single" || exit 1
+: > "$STUB_LOG"
+git -c user.name=T -c user.email=t@e rebase -q master >/dev/null 2>&1
+t "post-rewrite gate relinks after a single-commit rebase that changes composer.lock" $(grep -q "STUB setup-worktree" "$STUB_LOG" && echo 0 || echo 1)
+
+# multi-commit rebase: only the earlier commit changes composer.lock
+git -C "$RW" worktree add -q -b feat/multi "$RW/feat/multi" master
+mkdir -p "$RW/feat/multi/vendor"
+cp -al "$RW/master/vendor"/. "$RW/feat/multi/vendor"/ 2>/dev/null || true
+cd "$RW/feat/multi" || exit 1
+printf '{"packages":[],"version":22}\n' > composer.lock
+git add -A
+git commit -qm "earlier commit changes lock"
+printf 'later change\n' > later.txt
+git add -A
+git commit -qm "later commit"
+return_to_master "master moves again" master2.txt
+cd "$RW/feat/multi" || exit 1
+: > "$STUB_LOG"
+git -c user.name=T -c user.email=t@e rebase -q master >/dev/null 2>&1
+t "post-rewrite gate relinks after a multi-commit rebase whose earlier commit changes composer.lock" $(grep -q "STUB setup-worktree" "$STUB_LOG" && echo 0 || echo 1)
+
+# rebase that does not change composer.lock must not relink
+git -C "$RW" worktree add -q -b feat/nolock "$RW/feat/nolock" master
+mkdir -p "$RW/feat/nolock/vendor"
+cp -al "$RW/master/vendor"/. "$RW/feat/nolock/vendor"/ 2>/dev/null || true
+cd "$RW/feat/nolock" || exit 1
+printf 'no lock change\n' > notes.txt
+git add -A
+git commit -qm "no lock change"
+return_to_master "master moves once more" master3.txt
+cd "$RW/feat/nolock" || exit 1
+: > "$STUB_LOG"
+git -c user.name=T -c user.email=t@e rebase -q master >/dev/null 2>&1
+t "post-rewrite gate does not relink after a rebase that leaves composer.lock unchanged" $([ ! -s "$STUB_LOG" ] && echo 0 || echo 1)
+
+# rebase that brings in an upstream composer.lock change (pull --rebase)
+git -C "$RW" worktree add -q -b feat/upstream "$RW/feat/upstream" master
+mkdir -p "$RW/feat/upstream/vendor"
+cp -al "$RW/master/vendor"/. "$RW/feat/upstream/vendor"/ 2>/dev/null || true
+cd "$RW/feat/upstream" || exit 1
+printf 'branch work\n' > branch.txt
+git add -A
+git commit -qm "branch work"
+cd "$RW/master" || exit 1
+printf '{"packages":[],"version":24}\n' > composer.lock
+git add -A
+git commit -qm "upstream moves composer.lock"
+cd "$RW/feat/upstream" || exit 1
+: > "$STUB_LOG"
+git -c user.name=T -c user.email=t@e rebase -q master >/dev/null 2>&1
+t "post-rewrite gate relinks after a rebase that brings in an upstream composer.lock change" $(grep -q "STUB setup-worktree" "$STUB_LOG" && echo 0 || echo 1)
+
+# amend that changes composer.lock must relink
+git -C "$RW" worktree add -q -b feat/amend "$RW/feat/amend" master
+mkdir -p "$RW/feat/amend/vendor"
+cp -al "$RW/master/vendor"/. "$RW/feat/amend/vendor"/ 2>/dev/null || true
+cd "$RW/feat/amend" || exit 1
+printf 'original\n' > note.txt
+git add -A
+git commit -qm "commit to amend"
+printf '{"packages":[],"version":23}\n' > composer.lock
+git add -A
+: > "$STUB_LOG"
+git -c user.name=T -c user.email=t@e commit -q --amend --no-edit
+t "post-rewrite gate relinks after an amend that changes composer.lock" $(grep -q "STUB setup-worktree" "$STUB_LOG" && echo 0 || echo 1)
+
 # ---------------------------------------------------------------- summary
 printf '\n=== %d passed, %d failed ===\n' "$PASS" "$FAIL"
 if [ "$FAIL" -gt 0 ]; then

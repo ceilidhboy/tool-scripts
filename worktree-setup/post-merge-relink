@@ -20,7 +20,8 @@
 # existed, or if GIT_* variables stopped the hook from firing.
 #
 # "Has composer.lock changed?" is answered by the caller, not in here. The
-# hook knows: `git diff --name-only HEAD@{1} HEAD | grep -qx composer.lock`.
+# hook knows: for post-merge, `git diff --name-only HEAD@{1} HEAD`; for
+# post-rewrite, the old/new commit pairs git supplies on stdin.
 # This script deliberately does not try to re-derive it, because there is no
 # reliable local record of which lock a vendor tree was installed from —
 # composer writes its content-hash into composer.lock only, not into

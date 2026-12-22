@@ -28,9 +28,31 @@ if ! command -v post-merge-relink >/dev/null 2>&1; then
     exit 0
 fi
 
-# HEAD@{1} is the pre-merge (or pre-rebase) tip. If it doesn't resolve — the
-# very first commit, say — there is nothing to compare against.
-CHANGED="$(git diff --name-only HEAD@{1} HEAD 2>/dev/null)" || exit 0
+# post-rewrite (amend and rebase) passes the kind of rewrite in $1 and
+# `<old-sha> <new-sha>` pairs on stdin. A rebase's finish reflog entry points
+# at HEAD itself, so HEAD@{1} == HEAD there and a reflog diff sees nothing.
+# Relink when composer.lock differs between the last pair's old sha (the
+# pre-rewrite tip) and HEAD, or when any rewritten commit touched composer.lock.
+case "${1:-}" in
+    amend|rebase)
+        OLD_TIP=""
+        TOUCHED_LOCK=0
+        while read -r old_sha _; do
+            [ -n "${old_sha:-}" ] || continue
+            OLD_TIP="$old_sha"
+            changed_in_commit="$(git diff-tree --no-commit-id --name-only -r "$old_sha" 2>/dev/null)"
+            grep -qx 'composer.lock' <<< "$changed_in_commit" && TOUCHED_LOCK=1
+        done
+        [ -n "$OLD_TIP" ] || exit 0
+        CHANGED="$(git diff --name-only "$OLD_TIP" HEAD 2>/dev/null)" || exit 0
+        [ "$TOUCHED_LOCK" -eq 1 ] && CHANGED=composer.lock
+        ;;
+    *)
+        # HEAD@{1} is the pre-merge tip. If it doesn't resolve — the very first
+        # commit, say — there is nothing to compare against.
+        CHANGED="$(git diff --name-only HEAD@{1} HEAD 2>/dev/null)" || exit 0
+        ;;
+esac
 
 # Only a changed composer.lock can invalidate hardlinked vendor/.
 printf '%s\n' "$CHANGED" | grep -qx 'composer.lock' || exit 0
